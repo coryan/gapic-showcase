@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 func queryAggregationScenarios() []Scenario {
@@ -345,6 +346,93 @@ func queryAggregationScenarios() []Scenario {
 				}
 				if resp.Results["capped"].GetIntegerValue() != 500 {
 					return fmt.Errorf("expected capped=500, got %v", resp.Results)
+				}
+				return nil
+			},
+		},
+		{
+			Name:     "QueryGqlContinuationSwitchToStructured",
+			Category: "queries",
+			SpecRef:  "Spec §9.2, §9.3",
+			Run: func(ctx context.Context, env *ScenarioEnv) error {
+				cid, cleanup, err := env.NewClient(ctx, "proj-gql", "", "")
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+
+				k1 := strKey("Task", "s1")
+				k2 := strKey("Task", "s2")
+				compiledQuery := &pb.Query{
+					Kind:   []*pb.KindExpression{{Name: "Task"}},
+					Offset: 2,
+					Limit:  wrapperspb.Int32(2),
+				}
+
+				env.Server.Expect(
+					Expectation{
+						Method: "RunQuery",
+						Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+							gq := req.(*pb.RunQueryRequest).GetGqlQuery()
+							if gq == nil || !gq.AllowLiterals {
+								return fmt.Errorf("expected GqlQuery with allow_literals=true, got %v", req)
+							}
+							return nil
+						},
+						Resp: &pb.RunQueryResponse{
+							Query: compiledQuery,
+							Batch: &pb.QueryResultBatch{
+								EntityResultType: pb.EntityResult_FULL,
+								SkippedResults:   2,
+								SkippedCursor:    []byte("gql_sc1"),
+								MoreResults:      pb.QueryResultBatch_NOT_FINISHED,
+							},
+						},
+					},
+					Expectation{
+						Method: "RunQuery",
+						Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+							rq := req.(*pb.RunQueryRequest)
+							if rq.GetGqlQuery() != nil {
+								return fmt.Errorf("expected continuation to clear GqlQuery, got %v", rq.GetGqlQuery())
+							}
+							q := rq.GetQuery()
+							if q == nil || len(q.Kind) != 1 || q.Kind[0].Name != "Task" ||
+								q.Offset != 0 || q.GetLimit().GetValue() != 2 || !bytes.Equal(q.StartCursor, []byte("gql_sc1")) {
+								return fmt.Errorf("unexpected continuation structured query: %v", q)
+							}
+							return nil
+						},
+						Resp: &pb.RunQueryResponse{
+							Batch: &pb.QueryResultBatch{
+								EntityResultType: pb.EntityResult_FULL,
+								EntityResults: []*pb.EntityResult{
+									{Entity: &pb.Entity{Key: KeyToPB(k1)}, Cursor: []byte("c1")},
+									{Entity: &pb.Entity{Key: KeyToPB(k2)}, Cursor: []byte("c2")},
+								},
+								MoreResults: pb.QueryResultBatch_NO_MORE_RESULTS,
+							},
+						},
+					},
+				)
+
+				resp, err := env.Fixture.RunQuery(ctx, &fixturepb.RunQueryFixtureRequest{
+					ClientId: cid,
+					QuerySpec: &fixturepb.RunQueryFixtureRequest_GqlQuery{
+						GqlQuery: &fixturepb.GqlQuerySpec{
+							QueryString:   "SELECT * FROM Task LIMIT 2 OFFSET 2",
+							AllowLiterals: true,
+						},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				if err := CheckNoError(resp.Error, "GQL continuation switch to StructuredQuery"); err != nil {
+					return err
+				}
+				if len(resp.Entities) != 2 {
+					return fmt.Errorf("expected 2 entities across GQL->StructuredQuery continuation, got %d", len(resp.Entities))
 				}
 				return nil
 			},

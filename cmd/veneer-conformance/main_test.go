@@ -32,13 +32,15 @@ import (
 )
 
 const goSkipRegex = "^(" +
-	"ValueRejectDirectlyNestedArray|" +
 	"LookupExposesEntityMetadata|" +
+	"MutationDeleteAndDeleteMultiDedup|" +
 	"MutationExposesMutationResultMetadata|" +
 	"QueryProjectionKeylessEntity|" +
+	"QueryRejectNegativeOffset|" +
+	"RetryNoRetryBeginTransactionDeadlineExceeded|" +
 	"TxBeginLaterParallelReadsSerialized|" +
-	"TxReadOnlyRejectsWrite|" +
-	"RetryNoRetryBeginTransactionDeadlineExceeded" +
+	"TxReadOnlyLazyZeroReadsNoRpc|" +
+	"TxReadOnlyRejectsWrite" +
 	")$"
 
 func startTestProxyGRPC(t *testing.T) string {
@@ -114,7 +116,7 @@ func TestCLIDatastoreFixtureAddr(t *testing.T) {
 	err = runCLI(ctx, []string{
 		"datastore",
 		"--fixture-addr", addr,
-		"--run", "^ValueRejectDirectlyNestedArray$",
+		"--run", "^QueryRejectNegativeOffset$",
 	}, &divBuf)
 	if err == nil {
 		t.Fatalf("expected non-nil error for known divergence; output:\n%s", divBuf.String())

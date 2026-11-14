@@ -229,5 +229,53 @@ func queryExplainScenarios() []Scenario {
 				return AssertVeneerError(resp.Error, fixturepb.ErrorKind_ERROR_KIND_CLIENT_STATE)
 			},
 		},
+		{
+			Name:     "QueryExplainMetricsPreExhaustion",
+			Category: "queries",
+			SpecRef:  "Spec §11.2",
+			Run: func(ctx context.Context, env *ScenarioEnv) error {
+				cid, cleanup, err := env.NewClient(ctx, "proj-exp", "", "")
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+
+				idxStruct, err := structpb.NewStruct(map[string]any{"properties": "(prio ASC)"})
+				if err != nil {
+					return err
+				}
+				k1 := strKey("Task", "e1")
+
+				env.Server.Expect(Expectation{
+					Method: "RunQuery",
+					Resp: &pb.RunQueryResponse{
+						Batch: &pb.QueryResultBatch{
+							EntityResultType: pb.EntityResult_FULL,
+							EntityResults:    []*pb.EntityResult{{Entity: &pb.Entity{Key: KeyToPB(k1)}}},
+							MoreResults:      pb.QueryResultBatch_NO_MORE_RESULTS,
+						},
+						ExplainMetrics: &pb.ExplainMetrics{
+							PlanSummary: &pb.PlanSummary{IndexesUsed: []*structpb.Struct{idxStruct}},
+							ExecutionStats: &pb.ExecutionStats{
+								ResultsReturned:   1,
+								ExecutionDuration: durationpb.New(4 * time.Millisecond),
+								ReadOperations:    1,
+							},
+						},
+					},
+				})
+
+				resp, err := env.Fixture.RunQuery(ctx, &fixturepb.RunQueryFixtureRequest{
+					ClientId:               cid,
+					QuerySpec:              &fixturepb.RunQueryFixtureRequest_StructuredQuery{StructuredQuery: &fixturepb.StructuredQuerySpec{Kind: "Task"}},
+					ExplainOptions:         &fixturepb.ExplainOptionsSpec{Analyze: true},
+					CheckExplainBeforeDone: true,
+				})
+				if err != nil {
+					return err
+				}
+				return AssertVeneerError(resp.Error, fixturepb.ErrorKind_ERROR_KIND_CLIENT_STATE)
+			},
+		},
 	}
 }

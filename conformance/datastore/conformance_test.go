@@ -30,12 +30,14 @@ import (
 // is known to diverge from the Cloud Datastore Client Library Specification.
 var knownGoDivergences = []string{
 	"LookupExposesEntityMetadata",
+	"MutationDeleteAndDeleteMultiDedup",
 	"MutationExposesMutationResultMetadata",
 	"QueryProjectionKeylessEntity",
+	"QueryRejectNegativeOffset",
 	"RetryNoRetryBeginTransactionDeadlineExceeded",
 	"TxBeginLaterParallelReadsSerialized",
+	"TxReadOnlyLazyZeroReadsNoRpc",
 	"TxReadOnlyRejectsWrite",
-	"ValueRejectDirectlyNestedArray",
 	// knownGoDivergencesEnd
 }
 

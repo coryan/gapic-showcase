@@ -20,7 +20,9 @@ import (
 
 	pb "cloud.google.com/go/datastore/apiv1/datastorepb"
 	"github.com/googleapis/gapic-showcase/conformance/datastore/v1/fixturepb"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -279,7 +281,7 @@ func queryProjectionScenarios() []Scenario {
 		{
 			Name:     "QueryRejectNegativeOffset",
 			Category: "queries",
-			SpecRef:  "Spec §9.1",
+			SpecRef:  "Spec §2.5, §9.1",
 			Run: func(ctx context.Context, env *ScenarioEnv) error {
 				cid, cleanup, err := env.NewClient(ctx, "proj-q", "", "")
 				if err != nil {
@@ -288,6 +290,18 @@ func queryProjectionScenarios() []Scenario {
 				defer cleanup()
 
 				negOff := int32(-1)
+				env.Server.Expect(Expectation{
+					Method: "RunQuery",
+					Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+						q := req.(*pb.RunQueryRequest).GetQuery()
+						if q == nil || q.GetOffset() != -1 {
+							return fmt.Errorf("expected negative offset -1 passed through to wire, got %v", q)
+						}
+						return nil
+					},
+					Err: status.Error(codes.InvalidArgument, "offset cannot be negative"),
+				})
+
 				resp, err := env.Fixture.RunQuery(ctx, &fixturepb.RunQueryFixtureRequest{
 					ClientId: cid,
 					QuerySpec: &fixturepb.RunQueryFixtureRequest_StructuredQuery{
@@ -297,7 +311,7 @@ func queryProjectionScenarios() []Scenario {
 				if err != nil {
 					return err
 				}
-				return AssertVeneerError(resp.Error, fixturepb.ErrorKind_ERROR_KIND_CLIENT_VALIDATION)
+				return AssertVeneerError(resp.Error, fixturepb.ErrorKind_ERROR_KIND_SERVICE, fixturepb.RpcCode_RPC_CODE_INVALID_ARGUMENT)
 			},
 		},
 	}

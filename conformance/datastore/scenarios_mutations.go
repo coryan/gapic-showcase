@@ -256,15 +256,18 @@ func mutationBasicScenarios() []Scenario {
 						Method: "Commit",
 						Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
 							cr := req.(*pb.CommitRequest)
-							if len(cr.Mutations) != 2 {
-								return fmt.Errorf("expected 2 deduplicated Delete mutations, got %d", len(cr.Mutations))
+							if len(cr.Mutations) != 3 {
+								return fmt.Errorf("expected 3 preserved Delete mutations (no client dedup), got %d", len(cr.Mutations))
 							}
 							if err := AssertWireKeyMatches(cr.Mutations[0].GetDelete(), k1, "proj-mut", ""); err != nil {
 								return err
 							}
-							return AssertWireKeyMatches(cr.Mutations[1].GetDelete(), k2, "proj-mut", "")
+							if err := AssertWireKeyMatches(cr.Mutations[1].GetDelete(), k2, "proj-mut", ""); err != nil {
+								return err
+							}
+							return AssertWireKeyMatches(cr.Mutations[2].GetDelete(), k1, "proj-mut", "")
 						},
-						Resp: &pb.CommitResponse{MutationResults: []*pb.MutationResult{{Version: 2}, {Version: 3}}},
+						Resp: &pb.CommitResponse{MutationResults: []*pb.MutationResult{{Version: 2}, {Version: 3}, {Version: 4}}},
 					},
 				)
 
@@ -349,6 +352,103 @@ func mutationBasicScenarios() []Scenario {
 					return fmt.Errorf("expected 4 results, got %d", len(resp.Results))
 				}
 				return AssertFixtureKeyEqual(resp.Results[0].Key, allocK)
+			},
+		},
+		{
+			Name:     "MutationUpsertIncompleteKeyEmitsInsert",
+			Category: "mutations",
+			SpecRef:  "Spec §7.1, §7.2, §8.3",
+			Run: func(ctx context.Context, env *ScenarioEnv) error {
+				cid, cleanup, err := env.NewClient(ctx, "proj-mut", "", "")
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+
+				incK := incompleteKey("Task")
+				alloc1 := intKey("Task", 1001)
+				alloc2 := intKey("Task", 1002)
+				txID := []byte("tx-up-inc")
+
+				env.Server.Expect(
+					Expectation{
+						Method: "Commit",
+						Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+							cr := req.(*pb.CommitRequest)
+							if cr.Mode != pb.CommitRequest_NON_TRANSACTIONAL || len(cr.Mutations) != 1 {
+								return fmt.Errorf("expected 1 NON_TRANSACTIONAL mutation, got %v", cr)
+							}
+							if cr.Mutations[0].GetInsert() == nil || cr.Mutations[0].GetUpsert() != nil {
+								return fmt.Errorf("expected client Upsert(incomplete) to emit Insert, got %v", cr.Mutations[0])
+							}
+							return nil
+						},
+						Resp: &pb.CommitResponse{
+							MutationResults: []*pb.MutationResult{{Key: KeyToPB(alloc1), Version: 1}},
+						},
+					},
+					Expectation{
+						Method: "BeginTransaction",
+						Resp:   &pb.BeginTransactionResponse{Transaction: txID},
+					},
+					Expectation{
+						Method: "Commit",
+						Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+							cr := req.(*pb.CommitRequest)
+							if cr.Mode != pb.CommitRequest_TRANSACTIONAL || len(cr.Mutations) != 1 {
+								return fmt.Errorf("expected 1 TRANSACTIONAL mutation, got %v", cr)
+							}
+							if cr.Mutations[0].GetInsert() == nil || cr.Mutations[0].GetUpsert() != nil {
+								return fmt.Errorf("expected transactional Upsert(incomplete) to emit Insert, got %v", cr.Mutations[0])
+							}
+							return nil
+						},
+						Resp: &pb.CommitResponse{
+							MutationResults: []*pb.MutationResult{{Key: KeyToPB(alloc2), Version: 2}},
+						},
+					},
+				)
+
+				r1, err := env.Fixture.Put(ctx, &fixturepb.PutFixtureRequest{
+					ClientId: cid,
+					Entity: &fixturepb.EntitySpec{
+						Key:        incK,
+						Properties: map[string]*fixturepb.ValueSpec{"x": {ValueType: &fixturepb.ValueSpec_IntegerValue{IntegerValue: 1}}},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				if err := CheckNoError(r1.Error, "Put incomplete via Upsert"); err != nil {
+					return err
+				}
+				if err := AssertFixtureKeyEqual(r1.Key, alloc1); err != nil {
+					return err
+				}
+
+				r2, err := env.Fixture.RunInTransaction(ctx, &fixturepb.RunInTransactionFixtureRequest{
+					ClientId: cid,
+					Steps: []*fixturepb.TransactionStep{{
+						Step: &fixturepb.TransactionStep_Mutate{Mutate: &fixturepb.TxMutateStep{
+							UseConvenienceMethods: true,
+							PendingKeyIds:         []string{"pk_up"},
+							Mutations: []*fixturepb.MutationSpec{{
+								Op: fixturepb.MutationOp_MUTATION_OP_UPSERT,
+								Entity: &fixturepb.EntitySpec{
+									Key:        incK,
+									Properties: map[string]*fixturepb.ValueSpec{"x": {ValueType: &fixturepb.ValueSpec_IntegerValue{IntegerValue: 2}}},
+								},
+							}},
+						}},
+					}},
+				})
+				if err != nil {
+					return err
+				}
+				if err := CheckNoError(r2.Error, "Tx Upsert incomplete"); err != nil {
+					return err
+				}
+				return AssertFixtureKeyEqual(r2.ResolvedPendingKeys["pk_up"], alloc2)
 			},
 		},
 	}

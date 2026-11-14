@@ -215,5 +215,100 @@ func txReadOnlyRetryScenarios() []Scenario {
 				return nil
 			},
 		},
+		{
+			Name:     "TxReadOnlyLazyZeroReadsNoRpc",
+			Category: "transactions",
+			SpecRef:  "Spec §8.1, §8.2",
+			Run: func(ctx context.Context, env *ScenarioEnv) error {
+				cid, cleanup, err := env.NewClient(ctx, "proj-tx", "", "")
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+
+				resp, err := env.Fixture.RunInTransaction(ctx, &fixturepb.RunInTransactionFixtureRequest{
+					ClientId:   cid,
+					ReadOnly:   true,
+					BeginLater: true,
+				})
+				if err != nil {
+					return err
+				}
+				if err := CheckNoError(resp.Error, "lazy ReadOnly zero-read tx"); err != nil {
+					return err
+				}
+				if len(env.Server.Calls()) != 0 {
+					return fmt.Errorf("expected 0 RPCs for zero-read lazy ReadOnly tx, got %d (%v)", len(env.Server.Calls()), env.Server.Calls())
+				}
+				return nil
+			},
+		},
+		{
+			Name:     "TxReadOnlyLazySingleReadCommit",
+			Category: "transactions",
+			SpecRef:  "Spec §8.1, §8.2",
+			Run: func(ctx context.Context, env *ScenarioEnv) error {
+				cid, cleanup, err := env.NewClient(ctx, "proj-tx", "", "")
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+
+				k := strKey("Acct", "ro-lazy")
+				txID := []byte("tx-ro-lazy")
+				readTS := time.Unix(1700000050, 0).UTC()
+
+				env.Server.Expect(
+					Expectation{
+						Method: "Lookup",
+						Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+							lr := req.(*pb.LookupRequest)
+							ro := lr.GetReadOptions().GetNewTransaction().GetReadOnly()
+							if ro == nil || !ro.GetReadTime().AsTime().Equal(readTS) {
+								return fmt.Errorf("expected ReadOptions.new_transaction.read_only(read_time=%v), got %v", readTS, lr.ReadOptions)
+							}
+							return nil
+						},
+						Resp: &pb.LookupResponse{
+							Transaction: txID,
+							Found:       []*pb.EntityResult{{Entity: &pb.Entity{Key: KeyToPB(k)}, Version: 1}},
+						},
+					},
+					Expectation{
+						Method: "Commit",
+						Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+							cr := req.(*pb.CommitRequest)
+							if cr.Mode != pb.CommitRequest_TRANSACTIONAL || !bytes.Equal(cr.GetTransaction(), txID) || len(cr.Mutations) != 0 {
+								return fmt.Errorf("expected TRANSACTIONAL empty Commit for %q, got %v", txID, cr)
+							}
+							return nil
+						},
+						Resp: &pb.CommitResponse{},
+					},
+				)
+
+				resp, err := env.Fixture.RunInTransaction(ctx, &fixturepb.RunInTransactionFixtureRequest{
+					ClientId:   cid,
+					ReadOnly:   true,
+					BeginLater: true,
+					ReadTime:   timestamppb.New(readTS),
+					Steps: []*fixturepb.TransactionStep{
+						{Step: &fixturepb.TransactionStep_Get{Get: &fixturepb.TxGetStep{Key: k}}},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				if err := CheckNoError(resp.Error, "lazy ReadOnly single-read Commit"); err != nil {
+					return err
+				}
+				for _, call := range env.Server.Calls() {
+					if call.Method == "BeginTransaction" {
+						return fmt.Errorf("expected zero BeginTransaction RPCs for lazy ReadOnly tx, calls=%v", env.Server.Calls())
+					}
+				}
+				return nil
+			},
+		},
 	}
 }

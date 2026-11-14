@@ -509,9 +509,6 @@ func refValidateValue(v *fixturepb.ValueSpec) error {
 	}
 	if av := v.GetArrayValue(); av != nil {
 		for _, el := range av.Values {
-			if el != nil && el.GetArrayValue() != nil {
-				return &refKindError{kind: fixturepb.ErrorKind_ERROR_KIND_CLIENT_VALIDATION, msg: "arrays cannot directly contain arrays"}
-			}
 			if err := refValidateValue(el); err != nil {
 				return err
 			}

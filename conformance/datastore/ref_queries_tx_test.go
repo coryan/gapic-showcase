@@ -36,9 +36,6 @@ func (c *refClient) runQueryWithRO(
 	checkExplainBeforeDone bool,
 	onResponse func(*pb.RunQueryResponse),
 ) (*fixturepb.RunQueryFixtureResponse, error) {
-	if sq != nil && sq.Offset != nil && sq.GetOffset() < 0 {
-		return nil, &refKindError{kind: fixturepb.ErrorKind_ERROR_KIND_CLIENT_VALIDATION, msg: "query offset must be non-negative"}
-	}
 	if sq != nil && sq.AncestorKey != nil {
 		if err := refValidateKeyComplete(sq.AncestorKey); err != nil {
 			return nil, err
@@ -120,7 +117,7 @@ func (c *refClient) runQueryWithRO(
 			lastEndCursor = batch.SkippedCursor
 		}
 
-		if checkExplainBeforeDone && batch.MoreResults == pb.QueryResultBatch_NOT_FINISHED {
+		if checkExplainBeforeDone && (len(batch.EntityResults) > 0 || batch.MoreResults == pb.QueryResultBatch_NOT_FINISHED) {
 			return nil, &refKindError{
 				kind: fixturepb.ErrorKind_ERROR_KIND_CLIENT_STATE,
 				msg:  "cannot read explain metrics before query iterator is exhausted",
@@ -229,9 +226,6 @@ func (c *refClient) runAggWithRO(
 	eo *fixturepb.ExplainOptionsSpec,
 	onResponse func(*pb.RunAggregationQueryResponse),
 ) (*fixturepb.RunAggregationQueryFixtureResponse, error) {
-	if sq != nil && sq.Offset != nil && sq.GetOffset() < 0 {
-		return nil, &refKindError{kind: fixturepb.ErrorKind_ERROR_KIND_CLIENT_VALIDATION, msg: "query offset must be non-negative"}
-	}
 	aq := &pb.AggregationQuery{
 		Aggregations: AggregationsToPB(aggs),
 	}
@@ -408,7 +402,18 @@ func (c *refClient) lookupMultiWithTxRecorder(ctx context.Context, keys []*fixtu
 				foundByKey[refCanonicalKey(er.Entity.Key)] = &fixturepb.FoundEntity{Found: false}
 			}
 		}
-		pending = resp.Deferred
+		canonicalDeferred := make([]*pb.Key, 0, len(resp.Deferred))
+		for _, dk := range resp.Deferred {
+			if dk == nil {
+				continue
+			}
+			if dk.PartitionId == nil || (dk.PartitionId.ProjectId == "" && dk.PartitionId.DatabaseId == "") {
+				canonicalDeferred = append(canonicalDeferred, c.applyPartitionKey(KeyFromPB(dk)))
+			} else {
+				canonicalDeferred = append(canonicalDeferred, dk)
+			}
+		}
+		pending = canonicalDeferred
 	}
 
 	out := make([]*fixturepb.FoundEntity, len(keys))
@@ -568,13 +573,21 @@ func (s *referenceFixtureServer) RunInTransaction(ctx context.Context, req *fixt
 						stepErr = verr
 						break
 					}
+					mutSpec := m
+					if s.Mutate.UseConvenienceMethods &&
+						m.Op == fixturepb.MutationOp_MUTATION_OP_UPSERT &&
+						m.Entity != nil &&
+						refValidateKeyComplete(m.Entity.Key) != nil {
+						mutSpec = proto.Clone(m).(*fixturepb.MutationSpec)
+						mutSpec.Op = fixturepb.MutationOp_MUTATION_OP_INSERT
+					}
 					var pkID string
 					if i < len(s.Mutate.PendingKeyIds) {
 						pkID = s.Mutate.PendingKeyIds[i]
 					}
 					pending = append(pending, pendingMut{
-						spec:         m,
-						pbMut:        c.buildMutation(m),
+						spec:         mutSpec,
+						pbMut:        c.buildMutation(mutSpec),
 						pendingKeyID: pkID,
 					})
 				}
@@ -637,6 +650,13 @@ func (s *referenceFixtureServer) RunInTransaction(ctx context.Context, req *fixt
 			return &fixturepb.RunInTransactionFixtureResponse{
 				CallbackAttempts: attempts,
 				Error:            toRefVeneerError(stepErr),
+			}, nil
+		}
+
+		if tx.readOnly && len(tx.txID) == 0 {
+			return &fixturepb.RunInTransactionFixtureResponse{
+				CallbackAttempts: attempts,
+				StepResults:      stepResults,
 			}, nil
 		}
 

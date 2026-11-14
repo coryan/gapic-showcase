@@ -157,7 +157,18 @@ func (c *refClient) lookupMulti(ctx context.Context, keys []*fixturepb.KeySpec, 
 				foundByKey[refCanonicalKey(er.Entity.Key)] = &fixturepb.FoundEntity{Found: false}
 			}
 		}
-		pending = resp.Deferred
+		canonicalDeferred := make([]*pb.Key, 0, len(resp.Deferred))
+		for _, dk := range resp.Deferred {
+			if dk == nil {
+				continue
+			}
+			if dk.PartitionId == nil || (dk.PartitionId.ProjectId == "" && dk.PartitionId.DatabaseId == "") {
+				canonicalDeferred = append(canonicalDeferred, c.applyPartitionKey(KeyFromPB(dk)))
+			} else {
+				canonicalDeferred = append(canonicalDeferred, dk)
+			}
+		}
+		pending = canonicalDeferred
 	}
 
 	out := make([]*fixturepb.FoundEntity, len(keys))
@@ -269,18 +280,12 @@ func (s *referenceFixtureServer) Delete(ctx context.Context, req *fixturepb.Dele
 			return &fixturepb.DeleteFixtureResponse{Error: toRefVeneerError(err)}, nil
 		}
 	}
-	var specs []*fixturepb.MutationSpec
-	var muts []*pb.Mutation
-	seen := make(map[string]bool, len(req.Keys))
-	for _, k := range req.Keys {
+	specs := make([]*fixturepb.MutationSpec, len(req.Keys))
+	muts := make([]*pb.Mutation, len(req.Keys))
+	for i, k := range req.Keys {
 		pk := c.applyPartitionKey(k)
-		ck := refCanonicalKey(pk)
-		if seen[ck] {
-			continue
-		}
-		seen[ck] = true
-		specs = append(specs, &fixturepb.MutationSpec{Op: fixturepb.MutationOp_MUTATION_OP_DELETE, DeleteKey: k})
-		muts = append(muts, &pb.Mutation{Operation: &pb.Mutation_Delete{Delete: pk}})
+		specs[i] = &fixturepb.MutationSpec{Op: fixturepb.MutationOp_MUTATION_OP_DELETE, DeleteKey: k}
+		muts[i] = &pb.Mutation{Operation: &pb.Mutation_Delete{Delete: pk}}
 	}
 	if _, err := c.commitSingleBatch(ctx, specs, muts); err != nil {
 		return &fixturepb.DeleteFixtureResponse{Error: toRefVeneerError(err)}, nil

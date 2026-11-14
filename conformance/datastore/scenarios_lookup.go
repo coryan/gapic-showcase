@@ -296,5 +296,91 @@ func lookupCoreScenarios() []Scenario {
 				return AssertEntitySpecEqual(resp.Results[2].Entity, e3)
 			},
 		},
+		{
+			Name:     "LookupEmptyPartitionIdCanonicalization",
+			Category: "lookup",
+			SpecRef:  "Spec §6.1, §4.1",
+			Run: func(ctx context.Context, env *ScenarioEnv) error {
+				cid, cleanup, err := env.NewClient(ctx, "proj-canon", "db-canon", "")
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+
+				k1 := strKey("Item", "c1")
+				k2 := strKey("Item", "c2")
+				k3 := strKey("Item", "c3")
+				e1 := &fixturepb.EntitySpec{
+					Key:        k1,
+					Properties: map[string]*fixturepb.ValueSpec{"n": {ValueType: &fixturepb.ValueSpec_IntegerValue{IntegerValue: 1}}},
+				}
+				e3 := &fixturepb.EntitySpec{
+					Key:        k3,
+					Properties: map[string]*fixturepb.ValueSpec{"n": {ValueType: &fixturepb.ValueSpec_IntegerValue{IntegerValue: 3}}},
+				}
+
+				env.Server.Expect(
+					Expectation{
+						Method: "Lookup",
+						Resp: &pb.LookupResponse{
+							Found: []*pb.EntityResult{{
+								Entity: &pb.Entity{
+									Key:        &pb.Key{Path: KeyToPB(k1).Path},
+									Properties: EntityToPB(e1).Properties,
+								},
+								Version: 1,
+							}},
+							Missing: []*pb.EntityResult{{
+								Entity: &pb.Entity{
+									Key: &pb.Key{
+										PartitionId: &pb.PartitionId{},
+										Path:        KeyToPB(k2).Path,
+									},
+								},
+								Version: 2,
+							}},
+							Deferred: []*pb.Key{{Path: KeyToPB(k3).Path}},
+						},
+					},
+					Expectation{
+						Method: "Lookup",
+						Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+							lr := req.(*pb.LookupRequest)
+							if len(lr.Keys) != 1 {
+								return fmt.Errorf("round 2 expected 1 deferred key, got %d", len(lr.Keys))
+							}
+							return AssertWireKeyMatches(lr.Keys[0], k3, "proj-canon", "db-canon")
+						},
+						Resp: &pb.LookupResponse{
+							Found: []*pb.EntityResult{{
+								Entity: &pb.Entity{
+									Key:        &pb.Key{Path: KeyToPB(k3).Path},
+									Properties: EntityToPB(e3).Properties,
+								},
+								Version: 3,
+							}},
+						},
+					},
+				)
+
+				resp, err := env.Fixture.GetMulti(ctx, &fixturepb.GetMultiFixtureRequest{
+					ClientId: cid,
+					Keys:     []*fixturepb.KeySpec{k1, k2, k3},
+				})
+				if err != nil {
+					return err
+				}
+				if err := CheckNoError(resp.Error, "GetMulti partition canonicalization"); err != nil {
+					return err
+				}
+				if len(resp.Results) != 3 || !resp.Results[0].Found || resp.Results[1].Found || !resp.Results[2].Found {
+					return fmt.Errorf("unexpected canonicalized results bitmap: %v", resp.Results)
+				}
+				if err := AssertEntitySpecEqual(resp.Results[0].Entity, e1); err != nil {
+					return err
+				}
+				return AssertEntitySpecEqual(resp.Results[2].Entity, e3)
+			},
+		},
 	}
 }

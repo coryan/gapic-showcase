@@ -21,7 +21,9 @@ import (
 
 	pb "cloud.google.com/go/datastore/apiv1/datastorepb"
 	"github.com/googleapis/gapic-showcase/conformance/datastore/v1/fixturepb"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -189,7 +191,7 @@ func valueIndexingScenarios() []Scenario {
 		{
 			Name:     "ValueRejectDirectlyNestedArray",
 			Category: "values",
-			SpecRef:  "Spec §5.2",
+			SpecRef:  "Spec §2.5, §5.2",
 			Run: func(ctx context.Context, env *ScenarioEnv) error {
 				cid, cleanup, err := env.NewClient(ctx, "proj-idx", "", "")
 				if err != nil {
@@ -218,6 +220,22 @@ func valueIndexingScenarios() []Scenario {
 					},
 				}
 
+				env.Server.Expect(Expectation{
+					Method: "Commit",
+					Validate: func(req proto.Message, md metadata.MD, tr fixturepb.Transport) error {
+						cr := req.(*pb.CommitRequest)
+						if len(cr.Mutations) != 1 || cr.Mutations[0].GetUpsert() == nil {
+							return fmt.Errorf("expected 1 Upsert mutation forwarding nested array, got %v", cr.Mutations)
+						}
+						outer := cr.Mutations[0].GetUpsert().GetProperties()["bad"].GetArrayValue()
+						if outer == nil || len(outer.Values) != 1 || outer.Values[0].GetArrayValue() == nil {
+							return fmt.Errorf("expected directly nested ArrayValue on wire, got %v", cr.Mutations[0].GetUpsert().GetProperties()["bad"])
+						}
+						return nil
+					},
+					Err: status.Error(codes.InvalidArgument, "array value cannot contain another array value"),
+				})
+
 				resp, err := env.Fixture.Put(ctx, &fixturepb.PutFixtureRequest{
 					ClientId: cid,
 					Entity:   nested,
@@ -225,7 +243,7 @@ func valueIndexingScenarios() []Scenario {
 				if err != nil {
 					return err
 				}
-				return AssertVeneerError(resp.Error, fixturepb.ErrorKind_ERROR_KIND_CLIENT_VALIDATION)
+				return AssertVeneerError(resp.Error, fixturepb.ErrorKind_ERROR_KIND_SERVICE, fixturepb.RpcCode_RPC_CODE_INVALID_ARGUMENT)
 			},
 		},
 	}
